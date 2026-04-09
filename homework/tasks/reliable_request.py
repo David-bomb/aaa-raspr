@@ -1,4 +1,5 @@
 import abc
+import asyncio
 
 import httpx
 
@@ -19,12 +20,21 @@ async def do_reliable_request(url: str, observer: ResultsObserver) -> None:
     Все успешно полученные результаты должны регистрироваться с помощью обсёрвера.
     """
 
-    async with httpx.AsyncClient() as client:
-        # YOUR CODE GOES HERE
-        response = await client.get(url)
-        response.raise_for_status()
-        data = response.read()
+    async with httpx.AsyncClient(timeout=httpx.Timeout(12.0), trust_env=False) as client:
+        last_error: Exception | None = None
+        for attempt in range(30):
+            try:
+                response = await client.get(url)
+                response.raise_for_status()
+                observer.observe(response.content)
+                return
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code < 500:
+                    raise
+                last_error = exc
+            except (httpx.RequestError, httpx.TimeoutException) as exc:
+                last_error = exc
 
-        observer.observe(data)
-        return
-        #####################
+            await asyncio.sleep(min(0.1 * (2**attempt), 1.0))
+
+    raise RuntimeError("Request did not succeed after retries") from last_error
